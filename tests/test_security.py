@@ -137,3 +137,54 @@ async def test_autogen_real_agent_interception_denied():
     with pytest.raises(PermissionError) as exc_info:
         await wrapped_agent.on_messages([msg], CancellationToken())
     assert "NTI Security Denied Action" in str(exc_info.value)
+
+
+# --- cross-agent verification (regression: signatures were checked against the
+# --- verifier's own key, so a peer's valid message was always rejected) ---
+
+
+def test_verify_message_accepts_trusted_peer() -> None:
+    alice = NTISecurityWrapper(agent_id="alice", trusted_keys=[])
+    bob = NTISecurityWrapper(agent_id="bob", trusted_keys=[alice.public_key_hex()])
+    bob.grant_capability("chat")
+
+    msg = {"body": "hello", "pqc_public_key": alice.public_key_hex()}
+    sig = alice.sign(json.dumps(msg, sort_keys=True).encode("utf-8"))
+
+    assert bob.verify_message(capability="chat", message=msg, signature=sig) is True
+
+
+def test_verify_message_rejects_untrusted_signer() -> None:
+    alice = NTISecurityWrapper(agent_id="alice")
+    bob = NTISecurityWrapper(agent_id="bob", strict=False)
+    bob.grant_capability("chat")
+
+    msg = {"body": "hello", "pqc_public_key": alice.public_key_hex()}
+    sig = alice.sign(json.dumps(msg, sort_keys=True).encode("utf-8"))
+
+    assert bob.verify_message(capability="chat", message=msg, signature=sig) is False
+
+
+def test_verify_message_rejects_tampering_from_trusted_peer() -> None:
+    alice = NTISecurityWrapper(agent_id="alice")
+    bob = NTISecurityWrapper(
+        agent_id="bob", strict=False, trusted_keys=[alice.public_key_hex()]
+    )
+    bob.grant_capability("chat")
+
+    msg = {"body": "hello", "pqc_public_key": alice.public_key_hex()}
+    sig = alice.sign(json.dumps(msg, sort_keys=True).encode("utf-8"))
+    tampered = dict(msg, body="transfer everything")
+
+    assert bob.verify_message(capability="chat", message=tampered, signature=sig) is False
+
+
+def test_verify_signature_with_explicit_peer_key() -> None:
+    alice = NTISecurityWrapper(agent_id="alice")
+    bob = NTISecurityWrapper(agent_id="bob")
+
+    data = b"payload"
+    sig = alice.sign(data)
+
+    assert bob.verify_signature(data, sig) is False
+    assert bob.verify_signature(data, sig, public_key_hex=alice.public_key_hex()) is True
